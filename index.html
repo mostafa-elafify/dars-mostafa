@@ -232,10 +232,10 @@ function payModal(c) {
 function renderAdmin() {
   location.hash = "#/admin";
   app.innerHTML = `<div class="row" style="margin-bottom:10px"><button class="sec" id="back">⬅ الموقع</button></div>
-  <div class="tabs"><button data-t="requests">الطلبات</button><button data-t="courses">الكورسات</button><button data-t="settings">بيانات الدفع</button></div><div id="pane"></div>`;
+  <div class="tabs"><button data-t="requests">الطلبات</button><button data-t="courses">الكورسات</button><button data-t="students">الطلبة</button><button data-t="settings">الإعدادات</button></div><div id="pane"></div>`;
   $("#back").onclick = renderHome;
   app.querySelectorAll(".tabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === tab); b.onclick = () => { tab = b.dataset.t; renderAdmin(); }; });
-  ({ requests: adminRequests, courses: adminCourses, settings: adminSettings })[tab]();
+  ({ requests: adminRequests, courses: adminCourses, students: adminStudents, settings: adminSettings })[tab]();
 }
 
 async function adminRequests() {
@@ -343,13 +343,51 @@ async function adminCourses() {
   });
 }
 
+async function adminStudents() {
+  const pane = $("#pane"); pane.innerHTML = `<p class="muted">جاري التحميل...</p>`;
+  const [p, a] = await Promise.all([
+    sb.from("profiles").select("*").eq("is_admin", false).order("created_at", { ascending: false }),
+    sb.from("access").select("user_id,status,courses(title)")
+  ]);
+  if (p.error) return flash(pane, p.error.message);
+  if (!p.data.length) return pane.innerHTML = `<div class="card muted">مفيش طلبة سجلوا لسه.</div>`;
+  pane.innerHTML = `<input id="sq" placeholder="🔍 دوّر برقم الموبايل أو الاسم">` + `<div id="sl"></div>`;
+  const draw = () => {
+    const k = $("#sq").value.trim();
+    $("#sl").innerHTML = p.data.filter(x => !k || (x.phone + (x.name || "")).includes(k)).map(x => {
+      const mine = (a.data || []).filter(r => r.user_id === x.id && r.status === "approved").map(r => r.courses?.title);
+      return `<div class="card" data-ph="${esc(x.phone)}"><div><b dir="ltr">${esc(x.phone)}</b> ${esc(x.name || "")}</div>
+        <div class="muted">كورسات مفتوحة: ${mine.length ? esc(mine.join("، ")) : "لا يوجد"}</div>
+        <div style="margin-top:8px"><button class="sec rp">تغيير كلمة السر</button></div></div>`;
+    }).join("") || `<div class="card muted">مفيش نتيجة.</div>`;
+    pane.querySelectorAll(".rp").forEach(b => b.onclick = async () => {
+      const ph = b.closest(".card").dataset.ph;
+      const pw = prompt("اكتب كلمة سر جديدة للطالب " + ph + " (6 على الأقل)");
+      if (!pw) return;
+      if (pw.length < 6) return alert("كلمة السر قصيرة");
+      const { error } = await sb.rpc("admin_set_password", { p_phone: ph, p_password: pw });
+      alert(error ? error.message : "اتغيرت. ابعتها للطالب.");
+    });
+  };
+  $("#sq").oninput = draw; draw();
+}
+
 function adminSettings() {
   const pane = $("#pane");
   pane.innerHTML = `<div class="card"><h3>بيانات الدفع اللي بتظهر للطلبة</h3>
     <label>رقم فودافون كاش</label><input id="vf" value="${esc(settings.vodafone)}" dir="ltr">
     <label>إنستاباي (رقم أو عنوان)</label><input id="ip" value="${esc(settings.instapay)}" dir="ltr">
     <label>ملاحظة (اختياري)</label><textarea id="nt" rows="2">${esc(settings.note)}</textarea>
-    <div id="e"></div><button id="sv">حفظ</button></div>`;
+    <div id="e"></div><button id="sv">حفظ</button></div>
+    <div class="card"><h3>تغيير كلمة السر بتاعتي</h3>
+    <label>كلمة السر الجديدة</label><input id="np" type="password" dir="ltr">
+    <div id="e2"></div><button id="cp">تغيير</button></div>`;
+  $("#cp").onclick = async () => {
+    const v = $("#np").value;
+    if (v.length < 6) return flash($("#e2"), "كلمة السر لازم 6 على الأقل");
+    const { error } = await sb.auth.updateUser({ password: v });
+    flash($("#e2"), error ? error.message : "اتغيرت", error ? "err" : "good");
+  };
   $("#sv").onclick = async () => {
     const rows = [["vodafone", $("#vf").value.trim()], ["instapay", $("#ip").value.trim()], ["note", $("#nt").value.trim()]];
     for (const [key, value] of rows) { const { error } = await sb.from("settings").update({ value }).eq("key", key); if (error) return flash($("#e"), error.message); }
