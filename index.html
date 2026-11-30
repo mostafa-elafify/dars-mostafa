@@ -35,6 +35,14 @@ video{width:100%;border-radius:10px;background:#000}
 .pay{background:#f4f7fb;border:1px dashed #9fb0c8;border-radius:10px;padding:10px;margin:8px 0;font-size:15px}
 .pay b{direction:ltr;unicode-bidi:embed;font-size:17px}
 img.proof{max-width:100%;max-height:260px;border-radius:8px;margin-top:6px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+@media(min-width:600px){.grid{grid-template-columns:repeat(3,1fr)}}
+.course{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.08);cursor:pointer}
+.cover{height:110px;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px;position:relative;font-size:15px}
+.cover .demo{position:absolute;top:6px;inset-inline-start:6px;background:rgba(0,0,0,.45);font-size:11px;padding:2px 8px;border-radius:99px;font-weight:400}
+.cb{padding:10px}.lesson{cursor:pointer}
+hr{border:0;border-top:1px solid #e3e8f0;margin:10px 0}
+details summary{cursor:pointer;color:#1d3557;font-weight:600}
 </style>
 </head>
 <body>
@@ -115,58 +123,93 @@ function renderAuth(mode = "login") {
   };
 }
 
+
+let courses = [], lessonsBy = {};
 async function loadHome() {
-  const [v, a] = await Promise.all([
-    sb.from("videos").select("*").order("position").order("created_at"),
+  const [c, l, a] = await Promise.all([
+    sb.from("courses").select("*").order("position").order("created_at"),
+    sb.from("lessons").select("*").order("position").order("created_at"),
     sb.from("access").select("*").eq("user_id", me.id)
   ]);
-  videos = v.data || [];
-  myAccess = Object.fromEntries((a.data || []).map(r => [r.video_id, r]));
+  courses = c.data || [];
+  lessonsBy = {};
+  for (const x of (l.data || [])) (lessonsBy[x.course_id] ||= []).push(x);
+  myAccess = Object.fromEntries((a.data || []).map(r => [r.course_id, r]));
 }
+const courseOpen = c => c.is_free || myAccess[c.id]?.status === "approved" || profile?.is_admin;
+const GR = ["#1d3557,#457b9d", "#6a4c93,#8ac6d1", "#2a9d8f,#264653", "#e76f51,#f4a261", "#3a86ff,#8338ec"];
+let filter = "all", q = "";
 
 async function renderHome() {
+  location.hash = "";
   app.innerHTML = `<p class="muted">جاري التحميل...</p>`;
   await loadHome();
+  drawHome();
+}
+function drawHome() {
   let h = "";
-  if (profile?.is_admin) h += `<div class="card row"><span>أنت المدرّس</span><button id="adm">لوحة التحكم</button></div>`;
-  if (!videos.length) h += `<div class="card muted">مفيش فيديوهات لسه.</div>`;
-  for (const v of videos) {
-    const a = myAccess[v.id];
-    const open = v.is_free || a?.status === "approved" || profile?.is_admin;
-    let tag = v.is_free ? `<span class="tag t-free">مجاني</span>` : open ? `<span class="tag t-open">مفتوح</span>` : a?.status === "pending" ? `<span class="tag t-wait">قيد المراجعة</span>` : `<span class="tag t-lock">🔒 ${esc(v.price_egp)} جنيه</span>`;
-    h += `<div class="card"><h3>${open ? "▶️" : "🔒"} ${esc(v.title)} ${tag}</h3>
-      <div class="muted">${esc(v.description || "")}</div>
-      <div style="margin-top:10px"><button data-v="${v.id}">${open ? "شاهد" : a?.status === "pending" ? "حالة الطلب" : a?.status === "rejected" ? "اتقفل الطلب، ابعت تاني" : "افتح الفيديو"}</button></div></div>`;
-  }
+  if (profile?.is_admin) h += `<div class="card row" style="justify-content:space-between"><span>أنت المدرّس</span><button id="adm">لوحة التحكم</button></div>`;
+  h += `<input id="q" placeholder="🔍 دوّر على كورس" value="${esc(q)}">
+   <div class="tabs"><button data-f="all">الكل</button><button data-f="free">المجاني</button><button data-f="paid">المدفوع</button><button data-f="mine">كورساتي</button></div><div id="grid"></div>`;
   app.innerHTML = h;
   $("#adm")?.addEventListener("click", renderAdmin);
-  app.querySelectorAll("button[data-v]").forEach(b => b.onclick = () => openVideo(videos.find(v => v.id === b.dataset.v)));
+  $("#q").oninput = e => { q = e.target.value; drawGrid(); };
+  app.querySelectorAll(".tabs button").forEach(b => { b.classList.toggle("on", b.dataset.f === filter); b.onclick = () => { filter = b.dataset.f; drawHome(); }; });
+  drawGrid();
+}
+function drawGrid() {
+  let list = courses.filter(c => (!q || (c.title + (c.description || "")).includes(q)) && (filter === "all" || (filter === "free" && c.is_free) || (filter === "paid" && !c.is_free) || (filter === "mine" && !c.is_free && courseOpen(c))));
+  if (!list.length) return $("#grid").innerHTML = `<div class="card muted">مفيش كورسات هنا.</div>`;
+  $("#grid").innerHTML = `<div class="grid">` + list.map((c, i) => {
+    const a = myAccess[c.id], n = (lessonsBy[c.id] || []).length;
+    const price = c.is_free ? `<span class="tag t-free">مجاني</span>` : courseOpen(c) ? `<span class="tag t-open">مفتوح ✓</span>` : a?.status === "pending" ? `<span class="tag t-wait">قيد المراجعة</span>` : `<b>${esc(c.price_egp)} ج.م</b>`;
+    return `<div class="course" data-c="${c.id}"><div class="cover" style="background:linear-gradient(135deg,${GR[i % GR.length]})"><span>${esc(c.title)}</span></div>
+      <div class="cb"><div class="muted">${n} درس</div><div class="row" style="justify-content:space-between;margin-top:6px">${price}<button style="padding:6px 12px">${courseOpen(c) ? "ادخل" : "التفاصيل"}</button></div></div></div>`;
+  }).join("") + `</div>`;
+  app.querySelectorAll(".course").forEach(el => el.onclick = () => renderCourse(el.dataset.c));
 }
 
-async function openVideo(v) {
-  const a = myAccess[v.id];
-  const open = v.is_free || a?.status === "approved" || profile?.is_admin;
-  if (open) {
-    showModal(`<h3>${esc(v.title)}</h3><div id="pl" class="muted">جاري التحميل...</div><div class="row" style="margin-top:10px"><button class="sec" id="cl">إغلاق</button></div>`);
-    $("#cl").onclick = closeModal;
-    const { data, error } = await sb.storage.from("videos").createSignedUrl(v.path, 3600);
-    if (error || !data) return flash($("#pl"), "مقدرناش نفتح الفيديو. لو لسه مدفوع قريب، استنى الموافقة.");
-    $("#pl").innerHTML = `<video controls controlsList="nodownload noplaybackrate" disablePictureInPicture playsinline preload="metadata" oncontextmenu="return false" src="${data.signedUrl}"></video>`;
-    return;
-  }
-  if (a?.status === "pending") {
-    showModal(`<h3>${esc(v.title)}</h3><div class="msg good">وصلنا إثبات الدفع، المدرّس هيراجعه ويفتح لك الفيديو. افتح الصفحة تاني بعد شوية.</div><button class="sec" id="cl">تمام</button>`);
-    return $("#cl").onclick = closeModal;
-  }
-  const rej = a?.status === "rejected" ? `<div class="msg err">الطلب اللي فات اتقفل. ابعت إثبات صحيح تاني.</div>` : "";
-  showModal(`<h3>🔒 ${esc(v.title)}</h3>${rej}
-    <p>السعر: <b>${esc(v.price_egp)} جنيه</b></p>
-    <p>حوّل المبلغ على:</p>
+function renderCourse(id) {
+  const c = courses.find(x => x.id === id); if (!c) return renderHome();
+  location.hash = "#/c/" + id;
+  const ls = lessonsBy[id] || [], open = courseOpen(c), a = myAccess[id];
+  let action = "";
+  if (open) action = `<div class="msg good">الكورس مفتوح لك ✓</div>`;
+  else if (a?.status === "pending") action = `<div class="msg good">وصلنا إثبات الدفع، المدرّس هيراجعه ويفتح لك الكورس.</div>`;
+  else action = `${a?.status === "rejected" ? `<div class="msg err">الطلب اللي فات اتقفل. ابعت إثبات صحيح تاني.</div>` : ""}<button id="buy" style="width:100%">اشترك في الكورس · ${esc(c.price_egp)} ج.م</button>`;
+  app.innerHTML = `<button class="sec" id="bk" style="margin-bottom:10px">⬅ كل الكورسات</button>
+   <div class="card"><h3 style="font-size:20px">${esc(c.title)}</h3>
+   <div class="muted">${esc(c.description || "")}</div>
+   <div class="pay" style="margin-top:10px"><div>📚 ${ls.length} درس</div><div>♾️ وصول دايم بعد الدفع</div><div style="font-size:20px;margin-top:6px"><b>${c.is_free ? "مجاني" : esc(c.price_egp) + " جنيه"}</b></div></div>${action}</div>
+   <h3>محتوى الكورس</h3>` + (ls.map((l, i) => {
+    const ok = open || l.is_free_preview;
+    return `<div class="card lesson" data-l="${l.id}"><div class="row" style="justify-content:space-between"><span>${ok ? "▶️" : "🔒"} ${i + 1}. ${esc(l.title)}</span>${l.is_free_preview && !open ? `<span class="tag t-free">معاينة مجانية</span>` : ""}</div></div>`;
+  }).join("") || `<div class="card muted">لسه مفيش دروس.</div>`);
+  $("#bk").onclick = renderHome;
+  $("#buy")?.addEventListener("click", () => payModal(c));
+  app.querySelectorAll(".lesson").forEach(el => el.onclick = () => {
+    const l = ls.find(x => x.id === el.dataset.l);
+    if (open || l.is_free_preview) playLesson(l); else if (a?.status === "pending") showModal(`<div class="msg good">استنى موافقة المدرّس على الدفع.</div><button class="sec" id="cl">تمام</button>`), $("#cl").onclick = closeModal; else payModal(c);
+  });
+}
+
+async function playLesson(l) {
+  showModal(`<h3>${esc(l.title)}</h3><div id="pl" class="muted">جاري التحميل...</div><div class="row" style="margin-top:10px"><button class="sec" id="cl">إغلاق</button></div>`);
+  $("#cl").onclick = closeModal;
+  const { data, error } = await sb.storage.from("videos").createSignedUrl(l.path, 3600);
+  if (error || !data) return flash($("#pl"), "مقدرناش نفتح الفيديو. لو لسه دافع، استنى الموافقة.");
+  $("#pl").innerHTML = `<video controls controlsList="nodownload noplaybackrate" disablePictureInPicture playsinline preload="metadata" oncontextmenu="return false" src="${data.signedUrl}"></video>`;
+}
+
+function payModal(c) {
+  const a = myAccess[c.id];
+  showModal(`<h3>🔒 ${esc(c.title)}</h3>
+    <p>السعر: <b>${esc(c.price_egp)} جنيه</b></p><p>حوّل المبلغ على:</p>
     ${settings.vodafone ? `<div class="pay">فودافون كاش: <b>${esc(settings.vodafone)}</b></div>` : ""}
     ${settings.instapay ? `<div class="pay">إنستاباي: <b>${esc(settings.instapay)}</b></div>` : ""}
     ${!settings.vodafone && !settings.instapay ? `<div class="msg err">بيانات الدفع لسه متحطتش. كلّم المدرّس.</div>` : ""}
     ${settings.note ? `<p class="muted">${esc(settings.note)}</p>` : ""}
-    <p>بعد التحويل ارفع صورة الإيصال (سكرين شوت) واضغط إرسال. الرقم اللي حوّلت منه لازم يكون <b dir="ltr">${esc(profile.phone)}</b>.</p>
+    <p>بعد التحويل ارفع صورة الإيصال (سكرين شوت) واضغط إرسال. حوّل من نفس الرقم المسجل: <b dir="ltr">${esc(profile.phone)}</b></p>
     <input type="file" id="pf" accept="image/*"><div id="e"></div>
     <div class="row"><button id="send">إرسال</button><button class="sec" id="cl">إلغاء</button></div>`);
   $("#cl").onclick = closeModal;
@@ -175,39 +218,40 @@ async function openVideo(v) {
     if (!f) return flash(e, "اختار صورة الإيصال الأول");
     if (f.size > 8 * 1024 * 1024) return flash(e, "الصورة كبيرة، أقصى حجم 8 ميجا");
     $("#send").disabled = true; flash(e, "جاري الإرسال...", "good");
-    const path = `${me.id}/${v.id}-${Date.now()}.${(f.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "")}`;
+    const path = `${me.id}/${c.id}-${Date.now()}.${(f.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "")}`;
     const up = await sb.storage.from("proofs").upload(path, f, { contentType: f.type || "image/jpeg" });
     if (up.error) { $("#send").disabled = false; return flash(e, "فشل رفع الصورة: " + up.error.message); }
     if (a) await sb.from("access").delete().eq("id", a.id);
-    const ins = await sb.from("access").insert({ user_id: me.id, video_id: v.id, proof_path: path });
+    const ins = await sb.from("access").insert({ user_id: me.id, course_id: c.id, proof_path: path });
     if (ins.error) { $("#send").disabled = false; return flash(e, "فشل الإرسال: " + ins.error.message); }
-    closeModal(); renderHome();
+    closeModal(); await loadHome(); renderCourse(c.id);
   };
 }
 
 /* ---------- admin ---------- */
 function renderAdmin() {
-  app.innerHTML = `<div class="row" style="margin-bottom:10px"><button class="sec" id="back">⬅ الفيديوهات</button></div>
-  <div class="tabs"><button data-t="requests">الطلبات</button><button data-t="videos">الفيديوهات</button><button data-t="settings">بيانات الدفع</button></div><div id="pane"></div>`;
+  location.hash = "#/admin";
+  app.innerHTML = `<div class="row" style="margin-bottom:10px"><button class="sec" id="back">⬅ الموقع</button></div>
+  <div class="tabs"><button data-t="requests">الطلبات</button><button data-t="courses">الكورسات</button><button data-t="settings">بيانات الدفع</button></div><div id="pane"></div>`;
   $("#back").onclick = renderHome;
   app.querySelectorAll(".tabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === tab); b.onclick = () => { tab = b.dataset.t; renderAdmin(); }; });
-  ({ requests: adminRequests, videos: adminVideos, settings: adminSettings })[tab]();
+  ({ requests: adminRequests, courses: adminCourses, settings: adminSettings })[tab]();
 }
 
 async function adminRequests() {
   const pane = $("#pane"); pane.innerHTML = `<p class="muted">جاري التحميل...</p>`;
-  const { data, error } = await sb.from("access").select("*, profiles(phone,name), videos(title,price_egp)").order("created_at", { ascending: false });
+  const { data, error } = await sb.from("access").select("*, profiles(phone,name), courses(title,price_egp)").order("created_at", { ascending: false });
   if (error) return flash(pane, error.message);
   const order = { pending: 0, approved: 1, rejected: 2 };
   data.sort((a, b) => order[a.status] - order[b.status]);
-  if (!data.length) return pane.innerHTML = `<div class="card muted">مفيش طلبات.</div>`;
+  if (!data.length) return pane.innerHTML = `<div class="card muted">مفيش طلبات لسه.</div>`;
   pane.innerHTML = data.map(r => `<div class="card" data-id="${r.id}">
-    <h3>${esc(r.videos?.title)} <span class="tag ${r.status === "pending" ? "t-wait" : r.status === "approved" ? "t-open" : "t-lock"}">${{ pending: "منتظر", approved: "مقبول", rejected: "مرفوض" }[r.status]}</span></h3>
+    <h3>${esc(r.courses?.title)} <span class="tag ${r.status === "pending" ? "t-wait" : r.status === "approved" ? "t-open" : "t-lock"}">${{ pending: "منتظر", approved: "مقبول", rejected: "مرفوض" }[r.status]}</span></h3>
     <div>${esc(r.profiles?.name || "")} <b dir="ltr">${esc(r.profiles?.phone)}</b></div>
-    <div class="muted">السعر ${esc(r.videos?.price_egp)} جنيه · ${new Date(r.created_at).toLocaleString("ar-EG")}</div>
+    <div class="muted">المطلوب ${esc(r.courses?.price_egp)} جنيه · ${new Date(r.created_at).toLocaleString("ar-EG")}</div>
     <div class="proofbox" data-p="${esc(r.proof_path || "")}"></div>
     <div class="row" style="margin-top:8px">
-      ${r.status !== "approved" ? `<button class="ok" data-a="approved">قبول وفتح</button>` : `<button class="bad" data-a="rejected">سحب الصلاحية</button>`}
+      ${r.status !== "approved" ? `<button class="ok" data-a="approved">قبول وفتح الكورس</button>` : `<button class="bad" data-a="rejected">سحب الصلاحية</button>`}
       ${r.status === "pending" ? `<button class="bad" data-a="rejected">رفض</button>` : ""}
     </div></div>`).join("");
   pane.querySelectorAll(".proofbox").forEach(async el => {
@@ -217,52 +261,84 @@ async function adminRequests() {
   });
   pane.querySelectorAll("button[data-a]").forEach(b => b.onclick = async () => {
     b.disabled = true;
-    const id = b.closest(".card").dataset.id;
-    const { error } = await sb.from("access").update({ status: b.dataset.a }).eq("id", id);
+    const { error } = await sb.from("access").update({ status: b.dataset.a }).eq("id", b.closest(".card").dataset.id);
     if (error) { b.disabled = false; return alert(error.message); }
     adminRequests();
   });
 }
 
-async function adminVideos() {
+async function adminCourses() {
   const pane = $("#pane");
-  const { data } = await sb.from("videos").select("*").order("position").order("created_at");
-  pane.innerHTML = `<div class="card"><h3>رفع فيديو جديد</h3>
-    <label>العنوان</label><input id="t">
+  await loadHome();
+  const hasDemo = false;
+  pane.innerHTML = `<div class="card"><h3>إضافة كورس جديد</h3>
+    <label>اسم الكورس</label><input id="t">
     <label>وصف (اختياري)</label><textarea id="d" rows="2"></textarea>
     <label>السعر بالجنيه</label><input id="pr" type="number" inputmode="numeric" value="0" dir="ltr">
-    <label><input type="checkbox" id="fr">فيديو مجاني (يشوفه أي حد)</label><br>
-    <label>الفيديو (أقصى حجم ${MAX_MB} ميجا)</label><input type="file" id="f" accept="video/*">
-    <div id="e"></div><button id="up">رفع</button></div>
-    <h3>الفيديوهات</h3>` + (data || []).map(v => `<div class="card" data-id="${v.id}" data-path="${esc(v.path)}">
-      <h3>${esc(v.title)}</h3>
-      <div class="row"><label style="flex:1">السعر<input type="number" class="pr" value="${esc(v.price_egp)}" dir="ltr"></label>
-      <label><input type="checkbox" class="fr" ${v.is_free ? "checked" : ""}>مجاني</label></div>
-      <div class="row"><button class="sv">حفظ</button><button class="bad dl">حذف</button></div></div>`).join("");
-  $("#up").onclick = async () => {
-    const f = $("#f").files[0], e = $("#e"), title = $("#t").value.trim();
-    if (!title) return flash(e, "اكتب العنوان");
-    if (!f) return flash(e, "اختار فيديو");
-    if (f.size > MAX_MB * 1024 * 1024) return flash(e, `الفيديو ${(f.size / 1048576).toFixed(0)} ميجا، والحد ${MAX_MB} ميجا. صغّره الأول (جودة 720p أو 480p).`);
-    $("#up").disabled = true; flash(e, "جاري الرفع، سيب الصفحة مفتوحة...", "good");
-    const path = `${crypto.randomUUID()}.${(f.name.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "")}`;
-    const up = await sb.storage.from("videos").upload(path, f, { contentType: f.type || "video/mp4" });
-    if (up.error) { $("#up").disabled = false; return flash(e, "فشل الرفع: " + up.error.message); }
-    const free = $("#fr").checked;
-    const ins = await sb.from("videos").insert({ title, description: $("#d").value.trim(), price_egp: free ? 0 : +$("#pr").value || 0, is_free: free, path });
-    if (ins.error) { $("#up").disabled = false; return flash(e, ins.error.message); }
-    adminVideos();
+    <label><input type="checkbox" id="fr">كورس مجاني (أي حد يشوفه)</label><br>
+    <div id="e"></div><button id="add">إضافة الكورس</button></div>
+    <h3>كورساتك</h3>` + courses.map(c => {
+    const ls = lessonsBy[c.id] || [];
+    return `<div class="card" data-id="${c.id}"><h3>${esc(c.title)}</h3>
+      <div class="row"><label style="flex:1">السعر (ج.م)<input type="number" class="pr" value="${esc(c.price_egp)}" dir="ltr"></label>
+      <label><input type="checkbox" class="fr" ${c.is_free ? "checked" : ""}>مجاني</label></div>
+      <div class="row"><button class="sv">حفظ السعر</button><button class="bad dc">حذف الكورس</button></div>
+      <hr><b>الدروس (${ls.length})</b>
+      ${ls.map(l => `<div class="row" data-l="${l.id}" data-path="${esc(l.path)}" style="margin:6px 0;justify-content:space-between"><span>${esc(l.title)}</span>
+        <span class="row"><label style="margin:0"><input type="checkbox" class="pv" ${l.is_free_preview ? "checked" : ""}>معاينة مجانية</label><button class="bad dl" style="padding:4px 10px">حذف</button></span></div>`).join("")}
+      <details style="margin-top:8px"><summary>➕ إضافة درس</summary>
+        <label>عنوان الدرس</label><input class="lt">
+        <label><input type="checkbox" class="lp">معاينة مجانية (يتفتح من غير دفع)</label><br>
+        <label>الفيديو (أقصى حجم ${MAX_MB} ميجا)</label><input type="file" class="lf" accept="video/*">
+        <div class="le"></div><button class="al">رفع الدرس</button></details></div>`;
+  }).join("");
+  $("#add").onclick = async () => {
+    const title = $("#t").value.trim(), free = $("#fr").checked;
+    if (!title) return flash($("#e"), "اكتب اسم الكورس");
+    const { error } = await sb.from("courses").insert({ title, description: $("#d").value.trim(), price_egp: free ? 0 : +$("#pr").value || 0, is_free: free, position: courses.length + 1 });
+    if (error) return flash($("#e"), error.message); adminCourses();
   };
+  $("#deldemo")?.addEventListener("click", async () => {
+    if (!confirm("حذف كل الكورسات التجريبية ودروسها؟")) return;
+    const ids = courses.filter(c => c.is_demo).map(c => c.id);
+    const paths = ids.flatMap(i => (lessonsBy[i] || []).map(l => l.path));
+    if (paths.length) await sb.storage.from("videos").remove(paths);
+    const { error } = await sb.from("courses").delete().in("id", ids);
+    if (error) alert(error.message); else adminCourses();
+  });
   pane.querySelectorAll(".card[data-id]").forEach(c => {
+    const id = c.dataset.id;
     c.querySelector(".sv").onclick = async () => {
-      const { error } = await sb.from("videos").update({ price_egp: +c.querySelector(".pr").value || 0, is_free: c.querySelector(".fr").checked }).eq("id", c.dataset.id);
+      const { error } = await sb.from("courses").update({ price_egp: +c.querySelector(".pr").value || 0, is_free: c.querySelector(".fr").checked }).eq("id", id);
       alert(error ? error.message : "اتحفظ");
     };
-    c.querySelector(".dl").onclick = async () => {
-      if (!confirm("متأكد إنك عايز تحذف الفيديو نهائيًا؟")) return;
-      await sb.storage.from("videos").remove([c.dataset.path]);
-      const { error } = await sb.from("videos").delete().eq("id", c.dataset.id);
-      if (error) alert(error.message); else adminVideos();
+    c.querySelector(".dc").onclick = async () => {
+      if (!confirm("متأكد إنك عايز تحذف الكورس ودروسه؟")) return;
+      const paths = (lessonsBy[id] || []).map(l => l.path);
+      if (paths.length) await sb.storage.from("videos").remove(paths);
+      const { error } = await sb.from("courses").delete().eq("id", id);
+      if (error) alert(error.message); else adminCourses();
+    };
+    c.querySelectorAll("[data-l]").forEach(r => {
+      r.querySelector(".pv").onchange = async e => { await sb.from("lessons").update({ is_free_preview: e.target.checked }).eq("id", r.dataset.l); };
+      r.querySelector(".dl").onclick = async () => {
+        if (!confirm("حذف الدرس؟")) return;
+        await sb.storage.from("videos").remove([r.dataset.path]);
+        await sb.from("lessons").delete().eq("id", r.dataset.l); adminCourses();
+      };
+    });
+    c.querySelector(".al").onclick = async () => {
+      const f = c.querySelector(".lf").files[0], e = c.querySelector(".le"), title = c.querySelector(".lt").value.trim();
+      if (!title) return flash(e, "اكتب عنوان الدرس");
+      if (!f) return flash(e, "اختار فيديو");
+      if (f.size > MAX_MB * 1024 * 1024) return flash(e, `الفيديو ${(f.size / 1048576).toFixed(0)} ميجا والحد ${MAX_MB} ميجا. صغّره الأول (720p أو 480p).`);
+      const btn = c.querySelector(".al"); btn.disabled = true; flash(e, "جاري الرفع، سيب الصفحة مفتوحة...", "good");
+      const path = `${crypto.randomUUID()}.${(f.name.split(".").pop() || "mp4").toLowerCase().replace(/[^a-z0-9]/g, "")}`;
+      const up = await sb.storage.from("videos").upload(path, f, { contentType: f.type || "video/mp4" });
+      if (up.error) { btn.disabled = false; return flash(e, "فشل الرفع: " + up.error.message); }
+      const ins = await sb.from("lessons").insert({ course_id: id, title, path, position: (lessonsBy[id] || []).length + 1, is_free_preview: c.querySelector(".lp").checked });
+      if (ins.error) { btn.disabled = false; return flash(e, ins.error.message); }
+      adminCourses();
     };
   });
 }
